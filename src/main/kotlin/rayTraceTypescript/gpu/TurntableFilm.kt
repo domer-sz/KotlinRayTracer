@@ -36,8 +36,34 @@ data class TurntableSettings(
      * turn (half a cosine each way, so the film loops); in a swing from the first to the second,
      * whose reversed return brings it back. Null leaves the material as it is.
      */
-    val dispersion: Pair<Float, Float>? = null
+    val dispersion: Pair<Float, Float>? = null,
+    /**
+     * Samples that grow frame by frame instead of [samples]: from the first number to the second,
+     * by the same factor each frame, over the third number's frames, then the second - a film of
+     * the image filling in as it turns. Null keeps [samples] throughout.
+     */
+    val progressive: Triple<Int, Int, Int>? = null,
+    /**
+     * How the samples' growth is spread over [progressive]'s frames: at a fraction t of the way
+     * they stand at from (to / from)^(t^curve) - 1 even, more holding them low for longer.
+     */
+    val progressiveCurve: Double = 1.0,
+    /** Where the turn starts, in degrees: frame 0 stands where frame start / step would stand. */
+    val start: Double = 0.0,
+    /** Only the turn's first frames, this many, for a film cut short; null renders them all. */
+    val until: Int? = null
 ) {
+    /** The samples per pixel [frame] is traced with: [samples], or [progressive]'s at that frame. */
+    fun samplesAt(frame: Int): Int {
+        val (from, to, over) = progressive ?: return samples
+        if (frame >= over) return to
+        val t = Math.pow(frame.toDouble() / maxOf(1, over), progressiveCurve)
+        return maxOf(1, Math.round(from * Math.pow(to.toDouble() / from, t)).toInt())
+    }
+
+    /** Frames traced: the whole turn, or the first [until] of it. */
+    val framesRendered: Int get() = until?.coerceIn(1, framesPerTurn) ?: framesPerTurn
+
     /** The dispersion scale at [frame] ([dispersion]); null without one. */
     fun dispersionScale(frame: Int): Float? {
         val (from, to) = dispersion ?: return null
@@ -54,12 +80,13 @@ data class TurntableSettings(
      */
     fun degrees(frame: Int): Float {
         val signed = if (reverse) -sweep else sweep
-        if (swing) return (signed * (1.0 - kotlin.math.cos(Math.PI * frame / (framesPerTurn - 1))) / 2.0).toFloat()
-        return (signed * frame / framesPerTurn).toFloat()
+        val offset = if (reverse) -start else start
+        if (swing) return (offset + signed * (1.0 - kotlin.math.cos(Math.PI * frame / (framesPerTurn - 1))) / 2.0).toFloat()
+        return (offset + signed * frame / framesPerTurn).toFloat()
     }
 
     companion object {
-        /** Settings from -Drt.turntable.seconds / .turns / .fps / .reverse / .quality / .degrees / .swing / .dispersion and -Drt.samples. */
+        /** Settings from -Drt.turntable.seconds / .turns / .fps / .reverse / .quality / .degrees / .swing / .dispersion / .progressive / .start / .until and -Drt.samples. */
         fun fromProperties(defaultSamples: Int): TurntableSettings {
             fun prop(name: String) = System.getProperty("rt.turntable.$name")
             return TurntableSettings(
@@ -75,6 +102,23 @@ data class TurntableSettings(
                     val n = setting.split(',').mapNotNull { it.trim().toFloatOrNull() }
                     require(n.size == 2 && n.all { it >= 0f }) { "-Drt.turntable.dispersion=$setting: expected from,to (scales of 0 or more)" }
                     n[0] to n[1]
+                },
+                // -Drt.turntable.progressive=from,to,seconds[,curve]: samples growing from `from` to
+                // `to` over that long, held low for longer by a curve above 1.
+                progressive = prop("progressive")?.let { setting ->
+                    val n = setting.split(',').map { it.trim() }
+                    val from = n.getOrNull(0)?.toIntOrNull(); val to = n.getOrNull(1)?.toIntOrNull()
+                    val over = n.getOrNull(2)?.toDoubleOrNull()
+                    require(n.size in 3..4 && from != null && to != null && over != null && from >= 1 && to >= from && over > 0.0) {
+                        "-Drt.turntable.progressive=$setting: expected from,to,seconds[,curve] (samples from >= 1, to >= from)"
+                    }
+                    Triple(from, to, Math.round(over * (prop("fps")?.toIntOrNull()?.coerceIn(1, 120) ?: 30)).toInt())
+                },
+                progressiveCurve = prop("progressive")?.split(',')?.getOrNull(3)?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 1.0,
+                start = prop("start")?.toDoubleOrNull() ?: 0.0,
+                // -Drt.turntable.until=<seconds>: only the turn's first so many seconds.
+                until = prop("until")?.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+                    Math.round(it * (prop("fps")?.toIntOrNull()?.coerceIn(1, 120) ?: 30)).toInt()
                 }
             )
         }
@@ -168,7 +212,10 @@ object TurntableFilm {
         val height = setup.imageHeight
         // A denoiser that enlarges twice is handed frames traced at half the width and height.
         val traced = if (denoiser?.upscale == 2) setup.halved() else setup
-        val frames = settings.framesPerTurn
+        // A film cut short (until) is not a whole turn, so it cannot be copied into more.
+        require(settings.until == null || settings.turns == 1) { "a film cut short (-Drt.turntable.until) has one turn, not ${settings.turns}" }
+        val turnFrames = settings.framesPerTurn
+        val frames = settings.framesRendered
         val encoder = VideoEncoder.start(
             output, width, height, settings.fps,
             VideoEncoder.bitrate(width, height, settings.fps, settings.compact)
@@ -183,7 +230,7 @@ object TurntableFilm {
             var baseSeed: Long? = null
             val temporal = denoiser?.temporal == true && turn != null
             // With a temporal denoiser, the last frames of the turn first, to give frame 0 a history.
-            val priming = if (temporal) (frames - minOf(PRIMING_FRAMES, frames - 1) until frames).toList() else emptyList()
+            val priming = if (temporal) (turnFrames - minOf(PRIMING_FRAMES, turnFrames - 1) until turnFrames).toList() else emptyList()
             val order = priming + (0 until frames)
             for ((step, frame) in order.withIndex()) {
                 if (cancelled()) break
@@ -197,11 +244,11 @@ object TurntableFilm {
                 val seed = baseSeed ?: session.seed.also { baseSeed = it }
                 session.seed = seed + frame
                 session.setCamera(traced)
-                session.traceSliced(GpuSession.MODE_IMAGE, traced, settings.samples, GpuSession.IMAGE, SLICE_MS)
+                session.traceSliced(GpuSession.MODE_IMAGE, traced, settings.samplesAt(frame), GpuSession.IMAGE, SLICE_MS)
                 val image = FloatArray(traced.totalPixels * 3).also { session.read(GpuSession.IMAGE, it) }
                 val guideStart = System.nanoTime()
                 val guides = denoiser?.let {
-                    GpuRenderer.renderGuides(session, traced, minOf(settings.samples, GUIDE_SAMPLES), SLICE_MS)
+                    GpuRenderer.renderGuides(session, traced, minOf(settings.samplesAt(frame), GUIDE_SAMPLES), SLICE_MS)
                 }
                 val flow = if (flowing) FloatArray(traced.totalPixels * 3).also { session.read(GpuSession.FLOW, it) } else null
                 val waitStart = System.nanoTime()

@@ -37,6 +37,11 @@ object TurntableRender {
             "Turntable: ${turning.joinToString { it.name }} about (%.4f, %.4f) - ${setup.imageWidth}x${setup.imageHeight}, ".format(axisX, axisZ) +
                 "$frames frames (${settings.seconds} s at ${settings.fps} fps) x ${settings.turns}, ${settings.samples} spp -> $output"
         )
+        settings.progressive?.let { (from, to, over) ->
+            println("Samples growing from $from to $to spp over $over frames" +
+                (if (settings.progressiveCurve != 1.0) ", curve ${settings.progressiveCurve}" else "") + (settings.until?.let { ", the first ${settings.framesRendered} frames only" } ?: ""))
+        }
+        if (settings.start != 0.0) println("Starting at %.2f degrees".format(settings.start))
 
         // -Drt.turntable.wave ripples the placed meshes instead of turning them.
         val wave = Wave.fromProperties()
