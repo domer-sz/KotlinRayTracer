@@ -740,7 +740,7 @@ class Viewer(private val scene: SceneDefinition, private val saveFolder: Path) {
                 denoiserReady = denoiser != null
                 val open = { pixels: Int ->
                     val start = System.nanoTime()
-                    val buffers = SceneFlattener.scene(buildWorld(), activeLights())
+                    val buffers = SceneFlattener.scene(buildWorld(), activeLights(), base.nextEvent)
                     val flattened = System.nanoTime()
                     val current = session
                     // An edited scene goes into the session there is; a bigger image needs a new one.
@@ -1152,6 +1152,7 @@ class Viewer(private val scene: SceneDefinition, private val saveFolder: Path) {
             background = base.background
             environment = base.environment
             lights = base.lights
+            nextEvent = base.nextEvent
             fireflyClamp = base.fireflyClamp
         }
         return camera.initialize()

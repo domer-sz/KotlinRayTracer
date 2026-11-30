@@ -46,19 +46,20 @@ class SceneFlattener private constructor() {
 
     companion object {
         /** [world] as the CUDA kernel traces it: one tree over everything, placed meshes pasted in. */
-        fun flatten(world: Hittable, lights: Hittable? = null): SceneBuffers =
-            SceneFlattener().build(world, lights)
+        fun flatten(world: Hittable, lights: Hittable? = null, nextEvent: Boolean = true): SceneBuffers =
+            SceneFlattener().build(world, lights, nextEvent)
 
         /**
          * [world] made ready for whichever engine traces it. The layout with placed meshes as
          * instances is worked out here and now - it is cheap, and it is where an object the GPU
          * cannot render is found out; the CUDA kernel's, when an engine first asks for it.
+         * [nextEvent]: whether the scene wants shadow rays at its [lights] (Camera.nextEvent).
          */
-        fun scene(world: Hittable, lights: Hittable? = null): GpuScene =
-            GpuScene(InstancedScene.of(world, lights)) { flatten(world, lights) }
+        fun scene(world: Hittable, lights: Hittable? = null, nextEvent: Boolean = true): GpuScene =
+            GpuScene(InstancedScene.of(world, lights, nextEvent)) { flatten(world, lights, nextEvent) }
     }
 
-    private fun build(world: Hittable, lightSources: Hittable?): SceneBuffers {
+    private fun build(world: Hittable, lightSources: Hittable?, nextEvent: Boolean): SceneBuffers {
         val refs = PrimitiveRefs()
         collect(world, Transform.IDENTITY, refs)
         require(refs.size > 0) { "Cannot render an empty world" }
@@ -93,7 +94,8 @@ class SceneFlattener private constructor() {
             perlinPermutations = materials.perlinPermutations.toArray(),
             rootNode = root,
             maxDepth = bvh.maxDepth,
-            optics = materials.optics.toArray()
+            optics = materials.optics.toArray(),
+            nextEvent = nextEvent
         )
     }
 

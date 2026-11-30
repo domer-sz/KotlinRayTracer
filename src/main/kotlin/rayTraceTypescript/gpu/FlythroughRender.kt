@@ -56,6 +56,7 @@ object FlythroughRender {
                 background = base.background
                 environment = base.environment
                 lights = base.lights
+                nextEvent = base.nextEvent
                 fireflyClamp = base.fireflyClamp
             }.initialize()
         }
@@ -71,7 +72,7 @@ object FlythroughRender {
         val start = System.nanoTime()
         val timing = FrameTiming()
         try {
-            GpuSession.open(SceneFlattener.scene(scene.world, base.lights), first.totalPixels).use { session ->
+            GpuSession.open(SceneFlattener.scene(scene.world, base.lights, base.nextEvent), first.totalPixels).use { session ->
                 val temporal = denoiser?.temporal == true && session.tracesFlow
                 val baseSeed = session.seed
                 var previous: CameraSetup? = null

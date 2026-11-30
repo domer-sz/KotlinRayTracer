@@ -58,6 +58,31 @@ renders the same scene without it. `Quad` and `Sphere` implement `pdfValue`/`ran
 the GPU carries the light list as bare geometry separate from the tree it traverses. Emissive
 surfaces only emit through their front face.
 
+On top of that the kernel does next event estimation (`NEE`; on unless the scene's
+`Camera.nextEvent` says no - studio-model does without a matte floor or a lamp - and `-Drt.nee=on|off`
+overrides both ways, off leaving the book's way alone): at every matte surface and in fog - not from the last vertex, whose bounce is
+never traced, so both ways count the same path lengths - a shadow ray goes at a point of a light of
+the list, and whatever it meets first (the lamp, something in front of it, fog, the sky; glass lets
+nothing through, light through glass being the bounce's or the photons') lights the point. The
+bounce, still aimed at a light half the time, may find the same light: the two are weighed by the
+power heuristic over directions (`power_weight`, the bounce's mixture density against the light
+list's), so a light found either way counts once and nothing changes but the noise. The shadow ray
+waits for the next turn of the loop and goes through the same `world_hit` call as the path's rays:
+traced on the spot from a call of its own, it made a warp's threads take turns (those at the studio's
+matte wall tracing shadow rays while those on the gold waited) and the studio took 2.4 times as long.
+Book metals (fuzz, no density) and glass get no shadow rays; nor do GGX metals yet. On the RTX 2060
+through OptiX, 64 spp against a long render: `cornell-final` 25.0 -> 27.4 dB at about the same time;
+studio-model with a lamp and a matte floor (`-Drt.studio.lamp=-2.5,4.5,-2.5,3
+-Drt.studio.softboxes=0.1 -Drt.studio.floor=matte:0.4,0.4,0.42`) 25.5 -> 30.1 dB for 58 % more
+time (2.6 dB ahead at equal time); the default gold studio, whose only matte surface is the dark
+wall, 30.97 -> 31.00 dB for 33 % more - its film frame (Yennefer, 64 spp, upscaled) 0.24 s
+instead of 0.19, the trace 190-197 ms against 142-146, so the gold studio goes without it (the
+user's choice, 2026-12-01). With the default firefly cap the images come out a touch
+brighter (0.4-0.5 of 255 levels): the cap clipped the lamp hits the bounce found, which shadow rays
+now bring in smaller pieces. `NextEventTest` checks, in both engines, that a room with a
+small lamp, a panel and fog comes out as bright either way region by region (within 3 %; they
+agree to 0.1-0.5 %) and with half the noise at 32 spp.
+
 ## Build, Test, and Development Commands
 - `mvn compile` — compiles Kotlin sources with the Kotlin Maven plugin targeting JVM 17.
 - `mvn clean package` — recreates the shaded jar under `target/` and is the baseline for CI.

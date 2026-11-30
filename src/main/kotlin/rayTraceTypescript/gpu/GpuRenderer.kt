@@ -18,7 +18,7 @@ class GpuRenderer : Renderer {
 
     override fun render(world: Hittable, setup: CameraSetup, outputPath: Path): Long {
         val layoutStart = System.nanoTime()
-        val scene = SceneFlattener.scene(world, setup.lights)
+        val scene = SceneFlattener.scene(world, setup.lights, setup.nextEvent)
         val layoutMs = (System.nanoTime() - layoutStart) / 1_000_000
         // The CUDA kernel's own tree is not in this: it is built when a card on that engine asks.
         val laid = scene.instanced

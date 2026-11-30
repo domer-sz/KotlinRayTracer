@@ -34,6 +34,13 @@ class Camera {
     var lights: Hittable? = null
 
     /**
+     * Whether matte surfaces and fog also send a shadow ray at a light at every bounce (next event
+     * estimation, see AGENTS.md). Off for a scene where nothing matte is lit enough to show it -
+     * the gold studio - since there it only costs time; -Drt.nee=on|off overrides it.
+     */
+    var nextEvent: Boolean = true
+
+    /**
      * The brightest a single sample may be (its largest channel), 0 for no limit. A rare path
      * that finds a light through a run of mirrors brings back far more than its share and
      * shows as a lone bright speck - a firefly; capped, it costs a little brightness where such
@@ -99,6 +106,7 @@ class Camera {
             defocusAngle = defocusAngle,
             background = background,
             lights = lights,
+            nextEvent = nextEvent,
             defocusDiscU = u * defocusRadius,
             defocusDiscV = v * defocusRadius,
             fireflyClamp = fireflyClamp,

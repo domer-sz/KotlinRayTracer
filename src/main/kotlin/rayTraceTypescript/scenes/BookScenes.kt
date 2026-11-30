@@ -754,6 +754,10 @@ object BookScenes {
                 defocusAngle = 0.4f
                 focusDistance = if (from === eye && at === target) 3.3883f else (at - from).length()
                 lights = HittableList(lamps)
+                // Shadow rays only with a matte floor or a lamp: in the default studio the one matte
+                // surface is the dark wall, and they cost a film frame 0.24 s instead of 0.19 for no
+                // visible gain (AGENTS.md, Scenes and Sampling). -Drt.nee=on still forces them.
+                nextEvent = floorMaterial is Lambertian || System.getProperty("rt.studio.lamp") != null
                 // StlViewer caps a sample at 16 before its exposure; here the exposure is in the
                 // lamps already, so the same cap is 16 times as much.
                 fireflyClamp = Camera.DEFAULT_FIREFLY_CLAMP * exposure

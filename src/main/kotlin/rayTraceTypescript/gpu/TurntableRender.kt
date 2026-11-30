@@ -107,13 +107,13 @@ object TurntableRender {
                         MeshBlock(rippled(placed, frame)), 1f, 0f, placed.offset, placed.material, placed.palette
                     ), frame)
                 }
-                return SceneFlattener.scene(swapped(scene.world, swaps), camera.lights?.let { swapped(it, swaps) })
+                return SceneFlattener.scene(swapped(scene.world, swaps), camera.lights?.let { swapped(it, swaps) }, camera.nextEvent)
             }
             for (part in turning) {
                 swaps[part.hittable] = inGlassOf(Placement.turned(part.hittable, axisX, axisZ, degrees, turning = true), frame)
                 part.lightProxy?.let { swaps[it] = Placement.turned(it, axisX, axisZ, degrees) }
             }
-            return SceneFlattener.scene(swapped(scene.world, swaps), camera.lights?.let { swapped(it, swaps) })
+            return SceneFlattener.scene(swapped(scene.world, swaps), camera.lights?.let { swapped(it, swaps) }, camera.nextEvent)
         }
 
         // A temporal denoiser needs the flow guide, which follows placed meshes only.

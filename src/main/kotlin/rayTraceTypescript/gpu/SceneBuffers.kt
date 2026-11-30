@@ -59,7 +59,9 @@ class SceneBuffers(
      * ([GLASS_STRIDE] each), referred to by offset: a [LEAF_LENS] ref by its record's, a glass
      * material by its glass's.
      */
-    val optics: FloatArray = FloatArray(0)
+    val optics: FloatArray = FloatArray(0),
+    /** Whether the scene wants shadow rays at its lights (Camera.nextEvent); -Drt.nee overrides it. */
+    val nextEvent: Boolean = true
 ) {
     val nodeCount: Int get() = nodes.size / NODE_INTS
     val sphereCount: Int get() = sphereMaterials.size
@@ -78,7 +80,8 @@ class SceneBuffers(
         return defines(
             LEAF_SPHERE in kinds, LEAF_TRIANGLE in kinds, LEAF_QUAD in kinds, LEAF_MEDIUM in kinds,
             spheres, lightCount > 0, materialInts, textureInts, smooth = triangleNormals.isNotEmpty(),
-            uvs = triangleUvs.isNotEmpty(), materialFloats = materialFloats, lenses = LEAF_LENS in kinds
+            uvs = triangleUvs.isNotEmpty(), materialFloats = materialFloats, lenses = LEAF_LENS in kinds,
+            nextEvent = nextEvent
         )
     }
 
@@ -93,7 +96,8 @@ class SceneBuffers(
             smooth: Boolean,
             uvs: Boolean = false,
             materialFloats: FloatArray = FloatArray(0),
-            lenses: Boolean = false
+            lenses: Boolean = false,
+            nextEvent: Boolean = true
         ): String {
             val materials = materialInts.filterIndexed { i, _ -> i % MATERIAL_INT_STRIDE == 0 }.toSet()
             // A surface that glows from a texture needs the emission code as much as a lamp does.
@@ -113,6 +117,8 @@ class SceneBuffers(
                 "HAS_MEDIA" to media,
                 "HAS_MOTION" to moving,
                 "HAS_LIGHTS" to lights,
+                // Next event estimation, as the scene asks or -Drt.nee says (it needs lights to aim at anyway).
+                "NEE" to (lights && neeOn(nextEvent)),
                 "HAS_LENSES" to lenses,
                 "HAS_DISPERSION" to dispersive,
                 "HAS_SMOOTH" to smooth,
@@ -129,6 +135,16 @@ class SceneBuffers(
                 "MAT_ISOTROPIC" to (4 in materials)
             )
             return features.entries.joinToString(" ") { (name, on) -> "-D$name=${if (on) 1 else 0}" }
+        }
+
+        /**
+         * Whether shadow rays go at the lights: as the scene asks ([scene], Camera.nextEvent), unless
+         * -Drt.nee=on or off says otherwise - off leaves only the bounce, aimed at them half the time.
+         */
+        fun neeOn(scene: Boolean = true): Boolean = when (System.getProperty("rt.nee")?.lowercase()) {
+            "on", "true", "1" -> true
+            "off", "false", "0" -> false
+            else -> scene
         }
 
         /** -Drt.dispersion=off bends every wavelength alike, each glass by its index at the d line. */

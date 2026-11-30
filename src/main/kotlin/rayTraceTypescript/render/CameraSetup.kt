@@ -21,6 +21,8 @@ data class CameraSetup(
     val defocusAngle: Float,
     val background: Color? = null,
     val lights: rayTraceTypescript.objects.Hittable? = null,
+    /** Whether to send shadow rays at [lights] (see Camera.nextEvent). */
+    val nextEvent: Boolean = true,
     val defocusDiscU: Vector,
     val defocusDiscV: Vector,
     /** The brightest a sample may be, 0 for no limit (see Camera.fireflyClamp). */

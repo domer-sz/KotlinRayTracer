@@ -90,6 +90,12 @@ __device__ inline float3 xyz(float4 a) { return make_float3(a.x, a.y, a.z); }
 #ifndef HAS_LENSES
 #define HAS_LENSES 1
 #endif
+// Next event estimation: at every matte surface and in fog, a shadow ray straight at a light of
+// the list besides the path's own next bounce, the two weighed by the power heuristic. 0 (-Drt.nee=off)
+// leaves only the bounce, aimed at a light half the time, as The Rest of Your Life does.
+#ifndef NEE
+#define NEE 1
+#endif
 // Glass from the catalog bends each wavelength by its own index: a path takes one wavelength at
 // the first such glass it meets (see scatter). Without any, every glass keeps its one index.
 #ifndef HAS_DISPERSION
@@ -1561,6 +1567,18 @@ __device__ inline float light_pdf_value(const Scene* sc, const int* lights, int 
     return sum;
 }
 
+/**
+ * The power heuristic's weight for a sample drawn with density [mine] where the other strategy
+ * would have drawn it with [other]: mine^2 / (mine^2 + other^2), as a ratio so a tiny light's
+ * huge density cannot overflow.
+ */
+__device__ inline float power_weight(float mine, float other) {
+    if (other <= 0.0f) return 1.0f;
+    if (mine <= 0.0f) return 0.0f;
+    float r = other / mine;
+    return 1.0f / (1.0f + r * r);
+}
+
 // ---------------------------------------------------------------- caustics
 
 /**
@@ -2069,6 +2087,21 @@ extern "C" __global__ void render(const float* __restrict__ cam,
 #endif
     float time;
     int depth;
+#if NEE && HAS_LIGHTS
+    // When the vertex the ray left also sent a shadow ray at the lights: the density this ray's
+    // direction was drawn with there, and the density the shadow ray would have drawn it with -
+    // what a light or the sky it finds is weighed by. 0 after the camera, glass or a mirror.
+    float neeBounce = 0.0f;
+    float neeLight = 0.0f;
+    // A shadow ray waits for the next iteration and goes through the same world_hit call as the
+    // path's own rays: traced on the spot, from a call of its own, it made the threads of a warp
+    // take turns - those at a matte wall tracing shadow rays while those on the gold waited - and
+    // the studio took 2.4 times as long. What it finds is weighed by shadowWeight; endAfterShadow
+    // when the path ended at the vertex that sent it, so the sample closes after it.
+    bool shadowPending = false;
+    bool endAfterShadow = false;
+    float3 shadowOrigin, shadowDirection, shadowWeight;
+#endif
 #if CAUSTICS
     // 0 until the path reaches a surface that is not a caster; 1 when that was a gathered
     // Lambertian, 2 once a caster follows it - a lamp found then is the photons' to count -
@@ -2105,6 +2138,11 @@ extern "C" __global__ void render(const float* __restrict__ cam,
             wavelength = -1.0f - (float)(wavelengthShift + (unsigned int)sample * 2654435769u) * 0x1.0p-32f;
 #endif
             depth = 0;
+#if NEE && HAS_LIGHTS
+            neeBounce = 0.0f;
+            shadowPending = false;
+            endAfterShadow = false;
+#endif
 #if CAUSTICS
             causticState = 0;
             causticColor = make_float3(0.0f, 0.0f, 0.0f);
@@ -2186,7 +2224,30 @@ extern "C" __global__ void render(const float* __restrict__ cam,
 
         bool done = false;
         HitRecord rec;
-        if (world_hit(&scene, rootNode, origin, direction, time, 0.001f, INFINITY, &rng, &rec)) {
+#if NEE && HAS_LIGHTS
+        bool shadowing = shadowPending;
+        float3 rayOrigin = shadowing ? shadowOrigin : origin;
+        float3 rayDirection = shadowing ? shadowDirection : direction;
+#else
+        float3 rayOrigin = origin;
+        float3 rayDirection = direction;
+#endif
+        bool hit = world_hit(&scene, rootNode, rayOrigin, rayDirection, time, 0.001f, INFINITY, &rng, &rec);
+#if NEE && HAS_LIGHTS
+        if (shadowing) {
+            // The shadow ray: whatever it met first - the lamp, something in front of it, fog,
+            // glass (which lets nothing through here: light through glass is the bounce's, or the
+            // photons'), or the sky.
+            float3 arriving = hit
+                ? material_emitted(matI, matF, texI, texF, images, perlinVectors, perlinPermutations, &rec)
+                : sky_colour(env, envWidth, envHeight, envScale, envTurn, rayDirection, background, flatBackground);
+            sampleColor += shadowWeight * arriving;
+            shadowPending = false;
+            if (!endAfterShadow) continue;
+            done = true;
+        } else
+#endif
+        if (hit) {
 #if CAUSTICS
             bool photonsLight = false;
             if (causticState < 3) {
@@ -2218,10 +2279,20 @@ extern "C" __global__ void render(const float* __restrict__ cam,
                     causticState = caster ? 2 : 3;
                 }
             }
-            if (!photonsLight)
 #endif
-            sampleColor += throughput * material_emitted(matI, matF, texI, texF, images,
-                                                         perlinVectors, perlinPermutations, &rec);
+            {
+                float3 emitted = material_emitted(matI, matF, texI, texF, images,
+                                                  perlinVectors, perlinPermutations, &rec);
+#if NEE && HAS_LIGHTS
+                // The shadow ray of the vertex before could have found this light too: its share.
+                if (neeBounce > 0.0f) emitted *= power_weight(neeBounce, neeLight);
+                neeBounce = 0.0f;
+#endif
+#if CAUSTICS
+                if (photonsLight) emitted = make_float3(0.0f, 0.0f, 0.0f);
+#endif
+                sampleColor += throughput * emitted;
+            }
             ScatterRec srec;
             if (!scatter(matI, matF, texI, texF, images, perlinVectors, perlinPermutations,
                          &rec, direction, &rng, &srec, scene.optics, &wavelength)) {
@@ -2231,6 +2302,31 @@ extern "C" __global__ void render(const float* __restrict__ cam,
                 origin = rec.point;
                 direction = srec.direction;
             } else {
+                int kind = matI[rec.material * 4];
+#if NEE && HAS_LIGHTS
+                // Next event estimation: a shadow ray at a point of a light (traced next iteration),
+                // and whatever it meets first lights this point by the surface's scattering that
+                // way. The bounce below may find the same light; the power heuristic splits it
+                // between the two. Not from the last vertex, whose bounce is never traced: both or
+                // neither, so no path length is counted that the bounce alone would not count.
+                bool nee = lightCount > 0 && depth + 1 < maxReflectionDepth;
+                if (nee) {
+                    float3 toLight = light_random(quads, spheres, lights, lightCount, rec.point, &rng);
+                    toLight = toLight / length(toLight);
+                    if (kind == 4 || dot(toLight, rec.gnormal) > 0.0f) {
+                        float lightDensity = light_pdf_value(&scene, lights, lightCount, rec.point, toLight);
+                        float surface = scattering_pdf(kind, rec.normal, toLight);
+                        if (lightDensity > 1e-8f && surface > 0.0f) {
+                            float bounceDensity = 0.5f * scatter_pdf_value(&srec, toLight) + 0.5f * lightDensity;
+                            shadowPending = true;
+                            shadowOrigin = rec.point;
+                            shadowDirection = toLight;
+                            shadowWeight = throughput * srec.attenuation
+                                * (surface / lightDensity * power_weight(lightDensity, bounceDensity));
+                        }
+                    }
+                }
+#endif
                 // Half the samples aimed at a light, half drawn by the surface itself.
                 float3 chosen = srec.direction;
                 if (HAS_LIGHTS && lightCount > 0 && rng_float(&rng) < 0.5f) {
@@ -2239,18 +2335,25 @@ extern "C" __global__ void render(const float* __restrict__ cam,
 
                 float density = scatter_pdf_value(&srec, chosen);
                 if (HAS_LIGHTS && lightCount > 0) {
-                    density = 0.5f * density + 0.5f * light_pdf_value(&scene, lights, lightCount, rec.point, chosen);
+                    float toward = light_pdf_value(&scene, lights, lightCount, rec.point, chosen);
+                    density = 0.5f * density + 0.5f * toward;
+#if NEE && HAS_LIGHTS
+                    if (nee) {
+                        neeBounce = density;
+                        neeLight = toward;
+                    }
+#endif
                 }
                 if (density < 1e-8f) {
                     done = true;
-                } else if (matI[rec.material * 4] != 4 && dot(chosen, rec.gnormal) <= 0.0f) {
+                } else if (kind != 4 && dot(chosen, rec.gnormal) <= 0.0f) {
                     // A direction under the surface itself - which a smooth normal can lean into -
                     // would leak light through it. (Fog scatters every way; it has no surface.)
                     done = true;
                 } else {
                     // Weigh the sample by how much the surface actually scatters that way;
                     // that division is what keeps the estimate unbiased.
-                    float surface = scattering_pdf(matI[rec.material * 4], rec.normal, chosen);
+                    float surface = scattering_pdf(kind, rec.normal, chosen);
                     throughput *= srec.attenuation * (surface / density);
 
                     origin = rec.point;
@@ -2268,11 +2371,21 @@ extern "C" __global__ void render(const float* __restrict__ cam,
             }
         } else {
             float3 escaped = sky_colour(env, envWidth, envHeight, envScale, envTurn, direction, background, flatBackground);
+#if NEE && HAS_LIGHTS
+            if (neeBounce > 0.0f) escaped *= power_weight(neeBounce, neeLight);
+            neeBounce = 0.0f;
+#endif
             sampleColor += throughput * escaped;
             done = true;
         }
 
         depth++;
+#if NEE && HAS_LIGHTS
+        // A path that ended where it sent a shadow ray closes once the shadow ray is traced.
+        if ((done || depth >= maxReflectionDepth) && shadowPending) {
+            endAfterShadow = true;
+        } else
+#endif
         if (done || depth >= maxReflectionDepth) {
             // A firefly - a rare path far brighter than its share - is capped, not averaged in raw.
             if (fireflyClamp > 0.0f) {

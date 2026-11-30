@@ -82,7 +82,9 @@ class InstancedScene internal constructor(
     /** Lens records and catalog glasses, as [SceneBuffers.optics]. */
     val optics: FloatArray = FloatArray(0),
     /** Each lens's record offset in [optics]; OptiX keeps them in the spheres' tree. */
-    val sceneLenses: IntArray = IntArray(0)
+    val sceneLenses: IntArray = IntArray(0),
+    /** Whether the scene wants shadow rays at its lights, as [SceneBuffers.nextEvent]. */
+    val nextEvent: Boolean = true
 ) {
     val mediumCount: Int get() = mediumFloats.size
     val lightCount: Int get() = lights.size / 2
@@ -99,12 +101,13 @@ class InstancedScene internal constructor(
             smooth = triangleNormals.isNotEmpty() || instances.any { it.block.mesh.smooth },
             // Only placed meshes carry texture coordinates; the loose triangles never do.
             uvs = instances.any { it.block.mesh.uvs != null }, materialFloats = materialFloats,
-            lenses = sceneLenses.isNotEmpty()
+            lenses = sceneLenses.isNotEmpty(),
+            nextEvent = nextEvent
         )
     }
 
     companion object {
-        internal fun of(world: Hittable, lights: Hittable?): InstancedScene = Builder().build(world, lights)
+        internal fun of(world: Hittable, lights: Hittable?, nextEvent: Boolean = true): InstancedScene = Builder().build(world, lights, nextEvent)
     }
 
     /** Walks the scene graph once, as [SceneFlattener] does, keeping placed meshes whole. */
@@ -128,7 +131,7 @@ class InstancedScene internal constructor(
         private val volumes = ArrayList<Pair<ConstantMedium, Transform>>()
         private val boundaries = BvhBuilder()
 
-        fun build(world: Hittable, lightSources: Hittable?): InstancedScene {
+        fun build(world: Hittable, lightSources: Hittable?, nextEvent: Boolean): InstancedScene {
             surfaces(world, Transform.IDENTITY)
             val sceneTriangles = triangleMaterials.size
             require(sceneTriangles + sceneQuads.size + sceneSpheres.size + sceneLenses.size + instances.size + volumes.size > 0) { "Cannot render an empty world" }
@@ -161,7 +164,8 @@ class InstancedScene internal constructor(
                 boundaryRefs = boundaries.refs.toArray(),
                 triangleNormals = if (anySmooth) triangleNormals.toArray() else FloatArray(0),
                 optics = materials.optics.toArray(),
-                sceneLenses = sceneLenses.toArray()
+                sceneLenses = sceneLenses.toArray(),
+                nextEvent = nextEvent
             )
         }
 
