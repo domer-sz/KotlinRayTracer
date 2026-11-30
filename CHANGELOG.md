@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.5.0 - 2026-12-01
+
+- Next event estimation with multiple importance sampling: matte surfaces and fog send a shadow ray
+  at a light of the scene's list besides their bounce, the two weighed by the power heuristic, so
+  the light is the same and the noise lower. 64 spp on the RTX 2060: `cornell-final` 25.0 -> 27.4 dB
+  at about the same time, the studio with a lamp and a matte floor 25.5 -> 30.1 dB (2.6 dB ahead at
+  equal time). The default gold studio, whose only matte surface is its dark wall, gained nothing
+  for 25% more per film frame, so studio-model goes without it unless given a matte floor or a lamp
+  (`Camera.nextEvent`); `-Drt.nee=on|off` overrides any scene. Book metals, glass and GGX metals
+  get no shadow rays yet.
+- A turntable film whose samples grow frame by frame, the picture building up out of noise:
+  `-Drt.turntable.progressive=from,to,seconds[,curve]`, with `-Drt.turntable.start=<degrees>` to
+  start the turn further round and `-Drt.turntable.until=<seconds>` to render only its beginning
+  (Link's film, 1 to 1024 spp over 10 s at curve 2).
+
 ## v2.4.0 - 2026-11-27
 
 - A dispersion scale for glass known only by its index at the d line and its Abbe number
